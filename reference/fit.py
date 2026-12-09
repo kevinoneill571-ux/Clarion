@@ -1,0 +1,174 @@
+"""Fit the free constants of the Clarion model to the BBE manuals' calibration figures.
+
+Writes reference/fitted_constants.py and Source/ClarionConstants.h (all constants,
+printed with 17 significant digits so C++ gets the same doubles).
+
+Run:  python3 -I reference/fit.py
+"""
+import cmath
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import constants as K  # noqa: E402
+
+
+def hp1(f, fc):
+    s = 1j * f / fc
+    return s / (1 + s)
+
+
+def lp1(f, fc):
+    return 1 / (1 + 1j * f / fc)
+
+
+def ap1(f, fc):
+    s = 1j * f / fc
+    return (1 - s) / (1 + s)
+
+
+def db(x):
+    return 20 * math.log10(abs(x))
+
+
+def bisect(fn, lo, hi, n=200):
+    flo = fn(lo)
+    for _ in range(n):
+        mid = 0.5 * (lo + hi)
+        fm = fn(mid)
+        if (fm > 0) == (flo > 0):
+            lo, flo = mid, fm
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+# ------------------------------------------------------------------ 462
+def lo462(f, knob, r):
+    w = knob / (knob + r * (1 - knob)) if knob > 0 else 0.0
+    ra = (1 - w) * K.R462_LO_POT
+    rb = w * K.R462_LO_POT
+    rp = rb * K.R462_LO_OUT / (rb + K.R462_LO_OUT)
+    rl = ra + rp
+    g = (K.R462_SUM_FB / K.R462_LO_OUT) * (rp / (K.R462_LO_SERIES + rl))
+    rpar = K.R462_LO_SERIES * rl / (K.R462_LO_SERIES + rl)
+    fc = 1 / (K.TWO_PI * K.C462_LO * rpar)
+    return -g * lp1(f, fc)
+
+
+def h462(f, lo_knob, r, g0, bdb=0.0):
+    v = hp1(f, K.F462_IN_HP)
+    m = K.G462_MID * hp1(f, K.F462_MID_HP) * lp1(f, K.F462_MID_LP)
+    hi = K.SIGN_462_HI * g0 * 10 ** (bdb / 20) * hp1(f, K.F462_HI_HP)
+    return v * (m + lo462(f, lo_knob, r) + hi) * hp1(f, K.F462_OUT_HP)
+
+
+def solve_g0(r):
+    target = -0.5   # unity adjustment: 5 kHz, -10 dBu in -> -10.5 dBu out
+    return bisect(lambda g: db(h462(5000, 0.5, r, g)) - target, 0.3, 3.0)
+
+
+def fit462():
+    # Jointly: VR2 trim (g0) for -0.5 dB at 5 kHz, and the lo pot taper so the
+    # centre detent gives -8.5 dBu at 50 Hz (+1.5 dB re input).
+    def err_centre(r):
+        g0 = solve_g0(r)
+        return db(h462(50, 0.5, r, g0)) - 1.5
+    r = bisect(err_centre, 0.2, 5.0)
+    g0 = solve_g0(r)
+    # Maximum process: 5 kHz, -10 dBu in -> +0.25 dBu out. Calibration says +1 +/-1 dBu, the spec
+    # says +10 dB boost re process-min (-10.5): +0.25 dBu satisfies both. Detector saturated.
+    bmax = bisect(lambda b: db(h462(5000, 0.5, r, g0, b)) - 10.25, 0.0, 30.0)
+    # Detector: side-chain level of a 500 Hz, -10 dBu tone (TP1 = -1.700 V there)
+    a = K.dbu_to_peak(-10.0) * abs(hp1(500, K.F462_IN_HP)) * K.G462_SC * abs(hp1(500, K.F462_SC_HP))
+    l_m10 = 10 * math.log10(a * a / 2)
+    # Spec: "Sensitivity -45 dBu for maximum process" -> 95 % of full CV at -45 dBu
+    tp1_m45 = K.TP1_462_AT_M10 + K.TP1_462_SLOPE * (-45.0 + 10.0)
+    vclamp = (-tp1_m45 * K.G462_POT_DIV) / math.atanh(0.95)
+    return dict(W462_TAPER_R=r, G462_HI0=g0, B462_MAX_DB=bmax,
+                L462_SC_AT_M10=l_m10, V462_CLAMP=vclamp)
+
+
+# ------------------------------------------------------------------ 822
+def bands822(f):
+    v = hp1(f, K.F822_IN_HP)
+    low = v * lp1(f, K.F822_XO_LO) ** 2 * ap1(f, K.F822_XO_HI)
+    r = -v * hp1(f, K.F822_XO_LO) ** 2
+    md = r * lp1(f, K.F822_XO_HI) ** 2
+    hi = -r * hp1(f, K.F822_XO_HI) ** 2
+    return low, md, hi
+
+
+def fit822():
+    # TP1 = k * (Lmid - Lhigh - D0)
+    def dmh(f):
+        _, md, hi = bands822(f)
+        return 20 * math.log10(abs(md) / abs(hi))
+    d500, d5k = dmh(500), dmh(5000)
+    k = (K.TP1_822_AT_500 - K.TP1_822_AT_5K) / (d500 - d5k)
+    d0 = d500 - K.TP1_822_AT_500 / k
+    floor_mid = K.FLOOR_822_HI * 10 ** (d0 / 10)
+    # lo contour: |G (c*low + md + hi)| at 50 Hz = target, c(0.5) = 1
+    low, md, hi = bands822(50)
+    rest = md + hi
+    gout = 10 ** (K.G822_OUT_DB / 20)
+
+    def c_for(target_db, want_big):
+        t = 10 ** ((target_db - K.G822_OUT_DB) / 20)
+        # |c low + rest|^2 = t^2  ->  a c^2 + b c + cc = 0
+        a = abs(low) ** 2
+        b = 2 * (low.conjugate() * rest).real
+        cc = abs(rest) ** 2 - t * t
+        disc = b * b - 4 * a * cc
+        if disc < 0:
+            raise SystemExit('lo-contour target unreachable')
+        roots = sorted([(-b - math.sqrt(disc)) / (2 * a), (-b + math.sqrt(disc)) / (2 * a)])
+        return roots[1] if want_big else min(roots, key=abs)
+    c0 = c_for(K.LO822_TARGET_DB[0], False)
+    c1 = c_for(K.LO822_TARGET_DB[2], True)
+    A = c0
+    C = (c1 - 2 + A) / (1 - c1)
+    B = 2 + C - 2 * A
+    assert all(1 + C * x / 100 > 0 for x in range(101)), 'pot law has a pole'
+    return dict(K822_TP1_V_PER_DB=k, D822_NEUTRAL_DB=d0, FLOOR_822_MID=floor_mid,
+                LO822_A=A, LO822_B=B, LO822_C=C), dict(c0=c0, c1=c1, gout=gout)
+
+
+def main():
+    f462 = fit462()
+    f822, info = fit822()
+    fitted = {**f462, **f822}
+    with open(os.path.join(HERE, 'fitted_constants.py'), 'w') as fh:
+        fh.write('"""Generated by fit.py from the manuals\' calibration figures. Do not edit."""\n')
+        for k, v in fitted.items():
+            fh.write(f'{k} = {v!r}\n')
+    # C++ header with every numeric constant
+    allc = {}
+    for k, v in vars(K).items():
+        if k.isupper() and isinstance(v, (int, float)) and not isinstance(v, bool):
+            allc[k] = float(v)
+        elif k.isupper() and isinstance(v, tuple):
+            allc[k] = tuple(float(x) for x in v)
+    allc.update(fitted)
+    hdr = os.path.join(HERE, '..', 'Source', 'ClarionConstants.h')
+    with open(hdr, 'w') as fh:
+        fh.write('// Generated by reference/fit.py. Do not edit: change reference/constants.py and re-run.\n')
+        fh.write('#pragma once\n\nnamespace clarion::k {\n')
+        for k, v in sorted(allc.items()):
+            if isinstance(v, tuple):
+                fh.write(f'inline constexpr double {k}[{len(v)}] = {{ ' +
+                         ', '.join(f'{x!r}' for x in v) + ' };\n')
+            else:
+                fh.write(f'inline constexpr double {k} = {v!r};\n')
+        fh.write('}  // namespace clarion::k\n')
+    for k, v in fitted.items():
+        print(f'{k:20s} = {v!r}')
+    print('822 lo-contour gains: min', info['c0'], 'max', info['c1'])
+    r = f462['W462_TAPER_R']
+    print('462 lo pot: knob 0.5 -> wiper', 0.5 / (0.5 + r * 0.5))
+
+
+if __name__ == '__main__':
+    main()
