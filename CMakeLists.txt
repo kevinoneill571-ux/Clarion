@@ -14,6 +14,20 @@ else()
     FetchContent_MakeAvailable(JUCE)
 endif()
 
+# KobDSP: shared header-only DSP (the 822 band split). Uses -DKOBDSP_DIR=..., else a KobDSP
+# checkout next to this one (../KobDSP), else fetches it from GitHub.
+set(KOBDSP_DIR "" CACHE PATH "Local KobDSP checkout (optional)")
+if(NOT KOBDSP_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../KobDSP/CMakeLists.txt")
+    set(KOBDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../KobDSP")
+endif()
+if(KOBDSP_DIR)
+    add_subdirectory(${KOBDSP_DIR} KobDSP)
+else()
+    include(FetchContent)
+    FetchContent_Declare(KobDSP GIT_REPOSITORY https://github.com/kevinoneill571-ux/KobDSP.git GIT_TAG main GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(KobDSP)
+endif()
+
 # Bit-exactness with reference/model.py needs IEEE arithmetic in source order:
 # no fused multiply-add contraction and no fast-math.
 set(CLARION_FP_FLAGS -ffp-contract=off -fno-fast-math)
@@ -39,13 +53,14 @@ target_compile_definitions(Clarion PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(Clarion
-    PRIVATE juce::juce_audio_utils
+    PRIVATE juce::juce_audio_utils kobdsp::kobdsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # Core vs. reference files, bit for bit (no JUCE)
 add_executable(refcheck tests/refcheck.cpp)
 target_include_directories(refcheck PRIVATE Source)
 target_compile_options(refcheck PRIVATE -O2 ${CLARION_FP_FLAGS})
+target_link_libraries(refcheck PRIVATE kobdsp::kobdsp)
 
 # The built VST3, hosted like a DAW would, vs. reference files
 juce_add_console_app(plugin_refcheck PRODUCT_NAME "plugin_refcheck")
@@ -54,7 +69,7 @@ target_include_directories(plugin_refcheck PRIVATE Source)
 target_compile_definitions(plugin_refcheck PRIVATE
     JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(plugin_refcheck
-    PRIVATE juce::juce_audio_processors juce::juce_audio_formats
+    PRIVATE juce::juce_audio_processors juce::juce_audio_formats kobdsp::kobdsp
     PUBLIC juce::juce_recommended_config_flags)
 
 # Renders the editor to docs/ui-822.png and docs/ui-462.png
@@ -63,4 +78,4 @@ target_sources(ui_snapshot PRIVATE tests/ui_snapshot.cpp Source/PluginProcessor.
 target_include_directories(ui_snapshot PRIVATE Source)
 target_compile_options(ui_snapshot PRIVATE ${CLARION_FP_FLAGS})
 target_compile_definitions(ui_snapshot PRIVATE JucePlugin_Name="Clarion" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-target_link_libraries(ui_snapshot PRIVATE juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
+target_link_libraries(ui_snapshot PRIVATE juce::juce_audio_utils kobdsp::kobdsp PUBLIC juce::juce_recommended_config_flags)

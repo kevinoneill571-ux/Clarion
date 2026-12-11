@@ -1,4 +1,5 @@
-// Clarion DSP core: header-only, no dependencies.
+// Clarion DSP core: header-only, no dependencies beyond KobDSP (header-only, shared
+// with the other plug-ins), which supplies the 822's Linkwitz-Riley band split.
 //
 // This is a line-for-line mirror of reference/model.py (the golden model).  The
 // order of every floating-point operation matches, the same libm functions are
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include "ClarionConstants.h"
+#include <kobdsp/Crossover.h>
 
 namespace clarion {
 
@@ -148,15 +150,8 @@ public:
     void init(double sampleRate) {
         fs = sampleRate;
         hpIn.set(OnePole::HP, k::F822_IN_HP, fs);
-        lpa.set(OnePole::LP, k::F822_XO_LO, fs);
-        lpb.set(OnePole::LP, k::F822_XO_LO, fs);
-        apLo.set(OnePole::AP, k::F822_XO_HI, fs);
-        hpa.set(OnePole::HP, k::F822_XO_LO, fs);
-        hpb.set(OnePole::HP, k::F822_XO_LO, fs);
-        mla.set(OnePole::LP, k::F822_XO_HI, fs);
-        mlb.set(OnePole::LP, k::F822_XO_HI, fs);
-        hha.set(OnePole::HP, k::F822_XO_HI, fs);
-        hhb.set(OnePole::HP, k::F822_XO_HI, fs);
+        bands.prepare(fs, 1);
+        bands.setCutoffs(k::F822_XO_LO, k::F822_XO_HI);
         tp1Lp.set(OnePole::LP, k::F822_TP1_LP, fs);
         aRms = 1.0 - std::exp(-1.0 / (k::TAU_822_RMS * fs));
         lim = dbuToPeak(k::CLIP_822_DBU);
@@ -164,17 +159,18 @@ public:
         msM = msH = 0.0; tp1 = 0.0;
     }
     void reset() {
-        for (OnePole* f : {&hpIn, &lpa, &lpb, &apLo, &hpa, &hpb, &mla, &mlb, &hha, &hhb, &tp1Lp}) f->reset();
+        for (OnePole* f : {&hpIn, &tp1Lp}) f->reset();
+        bands.reset();
         msM = msH = 0.0; tp1 = 0.0;
     }
     void setLo(double knob) { loC = lo822Gain(knob); }
     double tick(double x, double dfn) {
         double xc = softclip(x, lim);
         double v = hpIn.tick(xc);
-        double low = apLo.tick(lpb.tick(lpa.tick(v)));
-        double r = -hpb.tick(hpa.tick(v));
-        double md = mlb.tick(mla.tick(r));
-        double hi = -hhb.tick(hha.tick(r));
+        // LR2 split (one-pole bilinear sections): low = AP_hi(LP_lo(LP_lo(v))),
+        // r = -HP_lo(HP_lo(v)), mid = LP_hi(LP_hi(r)), high = -HP_hi(HP_hi(r)).
+        double low, md, hi;
+        bands.split(0, v, low, md, hi);
         double m2 = msM + aRms * (md * md - msM);
         if (m2 < k::DENORM) m2 = 0.0;
         double h2 = msH + aRms * (hi * hi - msH);
@@ -197,7 +193,8 @@ public:
 
 private:
     double fs = 48000.0;
-    OnePole hpIn, lpa, lpb, apLo, hpa, hpb, mla, mlb, hha, hhb, tp1Lp;
+    OnePole hpIn, tp1Lp;
+    kobdsp::ThreeBandSplit<kobdsp::LinkwitzRiley2> bands;
     double aRms = 0.0, lim = 1.0, gOut = 1.0, msM = 0.0, msH = 0.0, loC = 1.0;
 };
 
