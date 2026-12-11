@@ -136,6 +136,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR=/path/to/JUCE   # or o
 cmake --build build --target Clarion_VST3 Clarion_AU refcheck plugin_refcheck ui_snapshot
 ```
 
+The 822's three-band split comes from [KobDSP](https://github.com/kevinoneill571-ux/KobDSP), a header-only
+DSP library shared by these plug-ins. CMake uses a `KobDSP` checkout next to this folder if there is one (or
+`-DKOBDSP_DIR=/path/to/KobDSP`), and otherwise downloads it.
+
 The VST3 and AU are copied to `~/Library/Audio/Plug-Ins` automatically. In Ableton Live, rescan plugins
 and Clarion appears under the VST3 or Audio Units folder for "Clarion".
 
